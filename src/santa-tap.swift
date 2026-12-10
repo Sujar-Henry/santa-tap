@@ -10,9 +10,11 @@ import AppKit
 import IOKit
 import IOKit.hid
 import QuartzCore
+import ServiceManagement
+import SwiftUI
 
 let args = CommandLine.arguments
-let singleTapMode = args.contains("--single")
+var singleTapMode = args.contains("--single") || UserDefaults.standard.bool(forKey: "singleTap")
 let demoMode = args.contains("--demo")
 
 // MARK: - Tap detection
@@ -618,13 +620,185 @@ final class Show: NSObject {
     }
 }
 
+// MARK: - Setup window
+//
+// A three-step walkthrough: what this is, a place to try the tap with feedback, and settings.
+// It opens on first launch and from the menu bar.
+
+final class GuideModel: ObservableObject {
+    @Published var step = 0
+    @Published var tapsLit = 0                 // dots lit on the "try it" step
+    @Published var succeeded = false
+    @Published var singleTap = singleTapMode {
+        didSet {
+            singleTapMode = singleTap
+            UserDefaults.standard.set(singleTap, forKey: "singleTap")
+            tapsLit = 0; succeeded = false
+            onTriggerChanged?()
+        }
+    }
+    @Published var launchAtLogin = SMAppService.mainApp.status == .enabled
+
+    var sensorFound = true
+    let isAppBundle = Bundle.main.bundlePath.hasSuffix(".app")
+    var onPreview: (() -> Void)?
+    var onDone: (() -> Void)?
+    var onTriggerChanged: (() -> Void)?
+    private var clearWork: DispatchWorkItem?
+
+    /// Called for every accepted tap. `complete` means it finished the trigger.
+    func tapSeen(complete: Bool) {
+        clearWork?.cancel()
+        if complete {
+            tapsLit = singleTap ? 1 : 2
+            succeeded = true
+        } else {
+            tapsLit = 1
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, !self.succeeded else { return }
+                self.tapsLit = 0
+            }
+            clearWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+        }
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            print("Could not change the login item: \(error.localizedDescription)")
+        }
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+}
+
+struct GuideView: View {
+    @ObservedObject var model: GuideModel
+    let sleigh: NSImage
+    private let gold = Color(red: 1.0, green: 0.80, blue: 0.25)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                LinearGradient(colors: [Color(red: 0.05, green: 0.09, blue: 0.22), Color(red: 0.13, green: 0.22, blue: 0.45)],
+                               startPoint: .top, endPoint: .bottom)
+                Image(nsImage: sleigh).resizable().scaledToFit().frame(height: 96)
+                    .shadow(color: .white.opacity(0.6), radius: 8)
+            }
+            .frame(height: 140)
+
+            Group {
+                switch model.step {
+                case 0: welcome
+                case 1: tryIt
+                default: settings
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 22)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            Divider()
+            HStack {
+                HStack(spacing: 6) {
+                    ForEach(0..<3, id: \.self) { i in
+                        Circle().fill(i == model.step ? Color.primary : Color.secondary.opacity(0.3))
+                            .frame(width: 7, height: 7)
+                    }
+                }
+                Spacer()
+                if model.step > 0 { Button("Back") { model.step -= 1 } }
+                if model.step < 2 {
+                    Button("Continue") { model.step += 1 }.keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Done") { model.onDone?() }.keyboardShortcut(.defaultAction)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+        }
+        .frame(width: 460, height: 470)
+    }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Santa Tap").font(.title2.bold())
+            Text("Tap the notch at the top of your screen and it snows over whatever you're doing. A few seconds later Santa flies past.")
+            Text("It listens to the motion sensor built into your MacBook. It doesn't use the camera or microphone, and nothing leaves your Mac.")
+                .foregroundStyle(.secondary)
+            Label(model.sensorFound ? "Motion sensor found" : "No motion sensor found on this Mac",
+                  systemImage: model.sensorFound ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(model.sensorFound ? Color.green : Color.orange)
+                .padding(.top, 4)
+            if !model.sensorFound {
+                Text("Tapping won't work here, but you can still start the show from the menu bar.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var tryIt: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Try it").font(.title2.bold())
+            Text(model.singleTap
+                 ? "Tap the top edge of the lid, right by the notch, with a fingertip."
+                 : "Tap the top edge of the lid twice, right by the notch, about as fast as a double-click.")
+            HStack(spacing: 14) {
+                ForEach(0..<(model.singleTap ? 1 : 2), id: \.self) { i in
+                    Circle()
+                        .fill(i < model.tapsLit ? gold : Color.secondary.opacity(0.18))
+                        .frame(width: 34, height: 34)
+                        .overlay(Circle().stroke(gold.opacity(0.7), lineWidth: 2))
+                }
+                Text(model.succeeded ? "That's it. Here comes the snow." : model.tapsLit == 1 ? "One..." : "Waiting for a tap")
+                    .foregroundStyle(model.succeeded ? Color.primary : Color.secondary)
+            }
+            .padding(.vertical, 6)
+            .animation(.easeOut(duration: 0.15), value: model.tapsLit)
+            Text("If nothing lights up, tap a little more firmly, and keep your other hand off the keyboard and trackpad. Taps that land together with a click or key press are ignored on purpose.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Settings").font(.title2.bold())
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Start the show on a")
+                Picker("", selection: $model.singleTap) {
+                    Text("Double tap").tag(false)
+                    Text("Single tap").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Text("Double tap is harder to set off by accident.").font(.callout).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Open Santa Tap when I log in", isOn: Binding(
+                    get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
+                    .disabled(!model.isAppBundle)
+                if !model.isAppBundle {
+                    Text("Available when running the app built with `make app`.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Button("Preview the show") { model.onPreview?() }
+            Text("Santa Tap lives in the menu bar. Open this window again from there.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: - App
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var show: Show!
     let gyro = Gyro()
     let detector = TapDetector()
+    let guide = GuideModel()
     var statusItem: NSStatusItem!
+    var hintItem: NSMenuItem!
+    var guideWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main!
@@ -636,26 +810,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        detector.onTap = { [weak self] in self?.show.ripple(big: false) }
-        detector.onDoubleTap = { [weak self] in self?.show.play() }
-        gyro.onSample = { [weak self] t, x, _, _ in self?.detector.feed(t: t, x: x) }
-        guard gyro.start() else {
-            FileHandle.standardError.write("Could not open the gyroscope.\n".data(using: .utf8)!)
-            exit(1)
+        detector.onTap = { [weak self] in
+            self?.show.ripple(big: false)
+            self?.guide.tapSeen(complete: false)
         }
+        detector.onDoubleTap = { [weak self] in
+            self?.show.play()
+            self?.guide.tapSeen(complete: true)
+        }
+        gyro.onSample = { [weak self] t, x, _, _ in self?.detector.feed(t: t, x: x) }
+        guide.sensorFound = gyro.start()
+        if !guide.sensorFound { print("Could not open the gyroscope; tapping is disabled.") }
+
+        guide.onPreview = { [weak self] in self?.show.play() }
+        guide.onDone = { [weak self] in self?.guideWindow?.close() }
+        guide.onTriggerChanged = { [weak self] in self?.updateHint() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "🎅"
         let menu = NSMenu()
-        let hint = NSMenuItem(title: singleTapMode ? "Tap the notch" : "Double-tap the notch", action: nil, keyEquivalent: "")
-        hint.isEnabled = false
-        menu.addItem(hint)
+        hintItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        hintItem.isEnabled = false
+        menu.addItem(hintItem)
         menu.addItem(NSMenuItem(title: "Let it snow now", action: #selector(playNow), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Setup and Settings…", action: #selector(openGuide), keyEquivalent: ","))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Santa Tap", action: #selector(quit), keyEquivalent: "q"))
         for item in menu.items { item.target = self }
         statusItem.menu = menu
-        print(singleTapMode ? "Listening: tap the notch." : "Listening: double-tap the notch.")
+        updateHint()
+
+        if !UserDefaults.standard.bool(forKey: "hasOnboarded") || !guide.sensorFound { openGuide() }
+    }
+
+    func updateHint() {
+        hintItem.title = !guide.sensorFound ? "No motion sensor found"
+            : singleTapMode ? "Tap the notch" : "Double-tap the notch"
+    }
+
+    @objc func openGuide() {
+        if guideWindow == nil {
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 470),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.title = "Santa Tap"
+            w.isReleasedWhenClosed = false
+            w.delegate = self
+            w.contentView = NSHostingView(rootView: GuideView(model: guide, sleigh: makeSleighImage()))
+            w.center()
+            guideWindow = w
+        }
+        // First time: start at the welcome step. After that, go straight to settings.
+        guide.step = UserDefaults.standard.bool(forKey: "hasOnboarded") ? 2 : 0
+        guide.tapsLit = 0
+        guide.succeeded = false
+        NSApp.activate(ignoringOtherApps: true)
+        guideWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        UserDefaults.standard.set(true, forKey: "hasOnboarded")
     }
 
     @objc func playNow() { show.play() }
@@ -668,6 +881,7 @@ if let i = args.firstIndex(of: "--replay"), i + 1 < args.count {
     // Feed a recording from tap-recorder through the detector and count taps per step.
     let detector = TapDetector()
     detector.quietLog = true
+    singleTapMode = false
     var counts: [String: (taps: Int, doubles: Int)] = [:]
     var order: [String] = []
     var phase = ""

@@ -23,7 +23,9 @@ make
 make run
 ```
 
-A Santa icon appears in the menu bar. Double-tap the top edge of the lid, near the notch, with a fingertip. Two taps about a quarter of a second apart works well.
+The first time it runs, a small setup window opens. It checks that the motion sensor is there, gives you a place to practise the tap with two dots that light up as each tap registers, and ends on the settings.
+
+After that it lives in the menu bar as a Santa icon. Double-tap the top edge of the lid, near the notch, with a fingertip. Two taps about a quarter of a second apart works well.
 
 To see the animation without tapping anything:
 
@@ -38,7 +40,7 @@ make app
 open "build/Santa Tap.app"
 ```
 
-This builds a small app with no Dock icon. Move it to Applications and add it under System Settings > General > Login Items if you want it running all December.
+This builds a small app with no Dock icon. Move it to Applications, and turn on "Open Santa Tap when I log in" in its settings if you want it running all December.
 
 The app is signed ad hoc, not notarized. If you build it yourself it opens normally. If you download a copy someone else built, macOS will block it until you allow it in Privacy & Security.
 
@@ -48,7 +50,7 @@ A single tap draws one small gold ring from the notch, which is just there so yo
 
 The overlay ignores the mouse and keyboard, so you can keep working underneath it. It is set up to show over full-screen apps too, though I haven't tested that much.
 
-The menu bar icon has "Let it snow now" and Quit.
+The menu bar icon has "Let it snow now", "Setup and Settings…" and Quit. Settings has two options: whether one tap or two starts the show, and whether the app opens at login. The login option only works in the app built with `make app`.
 
 Options when running the binary directly:
 
