@@ -1,0 +1,4 @@
+build/
+recordings/
+*.csv
+.DS_Store
